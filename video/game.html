@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NEON DODGE — built from one prompt</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #07030d; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+'use strict';
+// NEON DODGE — a tiny browser game built from one prompt:
+// "a glowing ship at the bottom dodges falling neon blocks, steer with
+//  arrow keys or touch-drag, +1 point per second survived, game over on
+//  hit with R to restart, dark background, neon glow, score big at top."
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const AUTO = new URLSearchParams(location.search).has('auto');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.floor(W * DPR); cv.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+const COLORS = ['#ff2ea6', '#22d3ee', '#a3e635', '#facc15', '#818cf8'];
+const ship = { x: 0, y: 0, w: 64, h: 26, speed: 620 };
+ship.x = W / 2; ship.y = H - 140;
+let blocks = [];
+let score = 0, best = 0, alive = true, elapsed = 0, spawnT = 0, overT = 0;
+let keys = {};
+let pointerX = null;
+
+function spawnBlock() {
+  const w = 46 + Math.random() * 90;
+  blocks.push({
+    x: Math.random() * (W - w), y: -60,
+    w, h: 26 + Math.random() * 26,
+    vy: 240 + Math.random() * 160 + elapsed * 6,
+    color: COLORS[(Math.random() * COLORS.length) | 0]
+  });
+}
+function reset() {
+  blocks = []; score = 0; elapsed = 0; spawnT = 0;
+  ship.x = W / 2; ship.y = H - 140; alive = true;
+}
+function gameOver() {
+  alive = false; overT = 0;
+  best = Math.max(best, score);
+}
+// Autopilot: steer toward the widest gap under the nearest threatening block.
+function autoSteer(dt) {
+  let threat = null;
+  for (const b of blocks) {
+    if (b.y + b.h > ship.y - 260 && b.y < ship.y && (!threat || b.y > threat.y)) threat = b;
+  }
+  let target = W / 2;
+  if (threat) {
+    const leftGap = threat.x;                 // room left of the block
+    const rightGap = W - (threat.x + threat.w); // room right of it
+    target = leftGap > rightGap ? Math.max(40, threat.x - 90) : Math.min(W - 40, threat.x + threat.w + 90);
+  }
+  const dx = target - ship.x;
+  ship.x += Math.max(-ship.speed * dt, Math.min(ship.speed * dt, dx));
+}
+function update(dt) {
+  if (alive) {
+    elapsed += dt;
+    score = Math.floor(elapsed);
+    if (keys.ArrowLeft || keys.a) ship.x -= ship.speed * dt;
+    if (keys.ArrowRight || keys.d) ship.x += ship.speed * dt;
+    if (pointerX !== null) ship.x += (pointerX - ship.x) * Math.min(1, dt * 14);
+    if (AUTO) autoSteer(dt);
+    ship.x = Math.max(ship.w / 2, Math.min(W - ship.w / 2, ship.x));
+    spawnT -= dt;
+    if (spawnT <= 0) { spawnBlock(); spawnT = Math.max(0.22, 0.62 - elapsed * 0.008); }
+    for (const b of blocks) b.y += b.vy * dt;
+    blocks = blocks.filter(b => b.y < H + 80);
+    for (const b of blocks) {
+      if (b.x < ship.x + ship.w / 2 - 6 && b.x + b.w > ship.x - ship.w / 2 + 6 &&
+          b.y < ship.y + ship.h / 2 && b.y + b.h > ship.y - ship.h / 2) { gameOver(); break; }
+    }
+  } else {
+    overT += dt;
+    if (AUTO && overT > 1.2) reset(); // autopilot restarts so the recording keeps playing
+  }
+}
+function drawShip() {
+  ctx.save();
+  ctx.translate(ship.x, ship.y);
+  ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 26;
+  ctx.fillStyle = '#22d3ee';
+  ctx.beginPath();
+  ctx.moveTo(0, -ship.h / 2); ctx.lineTo(ship.w / 2, ship.h / 2);
+  ctx.lineTo(0, ship.h / 4); ctx.lineTo(-ship.w / 2, ship.h / 2);
+  ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0; ctx.fillStyle = '#e0faff';
+  ctx.beginPath(); ctx.arc(0, 2, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function draw() {
+  ctx.fillStyle = '#07030d';
+  ctx.fillRect(0, 0, W, H);
+  // faint grid
+  ctx.strokeStyle = 'rgba(129,140,248,0.08)'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 90) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (const b of blocks) {
+    ctx.save();
+    ctx.shadowColor = b.color; ctx.shadowBlur = 18;
+    ctx.fillStyle = b.color;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.restore();
+  }
+  drawShip();
+  // HUD
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#ff2ea6'; ctx.shadowBlur = 22;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 ' + Math.round(W * 0.11) + 'px "JetBrains Mono", monospace';
+  ctx.fillText(String(score), W / 2, H * 0.10);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.font = '600 ' + Math.round(W * 0.032) + 'px "JetBrains Mono", monospace';
+  ctx.fillText('N E O N   D O D G E', W / 2, H * 0.10 + Math.round(W * 0.055));
+  if (!alive) {
+    ctx.fillStyle = 'rgba(7,3,13,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.shadowColor = '#ff2ea6'; ctx.shadowBlur = 30;
+    ctx.fillStyle = '#ff2ea6';
+    ctx.font = '700 ' + Math.round(W * 0.085) + 'px "JetBrains Mono", monospace';
+    ctx.fillText('GAME OVER', W / 2, H * 0.44);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '600 ' + Math.round(W * 0.04) + 'px "JetBrains Mono", monospace';
+    ctx.fillText('SCORE ' + score + '   ·   BEST ' + best, W / 2, H * 0.44 + Math.round(W * 0.07));
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.fillText(AUTO ? 'restarting…' : 'press R to restart', W / 2, H * 0.44 + Math.round(W * 0.13));
+  }
+}
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if ((e.key === 'r' || e.key === 'R') && !alive) reset();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+cv.addEventListener('pointerdown', e => { pointerX = e.clientX; });
+cv.addEventListener('pointermove', e => { if (pointerX !== null) pointerX = e.clientX; });
+window.addEventListener('pointerup', () => { pointerX = null; });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
